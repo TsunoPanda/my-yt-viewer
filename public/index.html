@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Feed Viewer</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #141414;
+      --panel: #1e1e1e;
+      --text: #e2e2e2;
+      --muted: #8a8a8a;
+      --border: #2e2e2e;
+      --accent: #b8c4d0;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f5f5f5;
+        --panel: #ffffff;
+        --text: #1f1f1f;
+        --muted: #666666;
+        --border: #dcdcdc;
+        --accent: #2c3e50;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0 auto;
+      max-width: 760px;
+      padding: 16px;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+      margin-bottom: 16px;
+    }
+    h1 { font-size: 1rem; margin: 0; font-weight: 600; }
+    #updated { font-size: 0.78rem; color: var(--muted); }
+    #player-box {
+      display: none;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px;
+      margin-bottom: 18px;
+    }
+    .player-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+      font-size: 0.88rem;
+    }
+    .player-head button {
+      flex-shrink: 0;
+      padding: 4px 10px;
+      font-size: 0.8rem;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: transparent;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .aspect {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #000;
+    }
+    .aspect iframe {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      border: 0;
+    }
+    #status {
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin: 8px 0;
+    }
+    ul { list-style: none; padding: 0; margin: 0; }
+    li {
+      border-bottom: 1px solid var(--border);
+      padding: 12px 2px;
+    }
+    .video-btn {
+      all: unset;
+      display: block;
+      width: 100%;
+      cursor: pointer;
+    }
+    .video-btn:hover .title { text-decoration: underline; }
+    .meta {
+      font-size: 0.75rem;
+      color: var(--muted);
+      margin-bottom: 2px;
+    }
+    .title {
+      font-size: 0.95rem;
+      color: var(--text);
+    }
+    li.watched .title { color: var(--muted); }
+    li.watched .meta::before { content: "✓ "; color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>許可チャンネル一覧</h1>
+    <span id="updated">読込中...</span>
+  </header>
+
+  <section id="player-box" aria-label="動画プレーヤー">
+    <div class="player-head">
+      <span id="now-playing"></span>
+      <button type="button" id="close-btn">閉じる</button>
+    </div>
+    <div class="aspect" id="player-slot">
+      <div id="player"></div>
+    </div>
+  </section>
+
+  <p id="status"></p>
+  <ul id="video-list"></ul>
+
+  <script src="https://www.youtube.com/iframe_api"></script>
+  <script>
+    const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+    const WATCHED_KEY = "yt_viewer_watched_ids";
+
+    let ytReady = false;
+    let player = null;
+
+    const playerBox = document.getElementById("player-box");
+    const playerSlot = document.getElementById("player-slot");
+    const nowPlaying = document.getElementById("now-playing");
+    const statusEl = document.getElementById("status");
+    const listEl = document.getElementById("video-list");
+    const updatedEl = document.getElementById("updated");
+
+    function loadWatched() {
+      try {
+        const raw = localStorage.getItem(WATCHED_KEY);
+        return new Set(raw ? JSON.parse(raw) : []);
+      } catch {
+        return new Set();
+      }
+    }
+
+    function saveWatched(set) {
+      try {
+        localStorage.setItem(WATCHED_KEY, JSON.stringify([...set].slice(-300)));
+      } catch {}
+    }
+
+    const watchedSet = loadWatched();
+
+    window.onYouTubeIframeAPIReady = () => {
+      ytReady = true;
+    };
+
+    function closePlayer(message = "") {
+      if (player) {
+        try { player.stopVideo(); } catch {}
+        try { player.destroy(); } catch {}
+        player = null;
+      }
+      playerSlot.textContent = "";
+      const div = document.createElement("div");
+      div.id = "player";
+      playerSlot.appendChild(div);
+      playerBox.style.display = "none";
+      nowPlaying.textContent = "";
+      if (message) statusEl.textContent = message;
+    }
+
+    document.getElementById("close-btn").addEventListener("click", () => {
+      closePlayer("");
+    });
+
+    function playVideo(video, li) {
+      if (!VIDEO_ID_RE.test(video.id)) return;
+      if (!ytReady) {
+        statusEl.textContent = "プレーヤーを読み込み中です。1〜2秒後にもう一度タップしてください。";
+        return;
+      }
+
+      statusEl.textContent = "";
+      nowPlaying.textContent = video.title;
+      playerBox.style.display = "block";
+      window.scrollTo({ top: 0, behavior: "smooth" });
+
+      if (player) {
+        player.loadVideoById(video.id);
+      } else {
+        player = new YT.Player("player", {
+          host: "https://www.youtube-nocookie.com",
+          videoId: video.id,
+          playerVars: {
+            rel: 0,
+            playsinline: 1,
+            origin: window.location.origin
+          },
+          events: {
+            onReady: (e) => {
+              const iframe = e.target.getIframe();
+              if (iframe) {
+                iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+              }
+            },
+            onStateChange: (e) => {
+              if (e.data === YT.PlayerState.ENDED) {
+                e.target.stopVideo();
+                closePlayer("再生が終了しました。");
+              }
+            },
+            onError: (e) => {
+              statusEl.textContent =
+                `再生できませんでした（エラー ${e.data}：埋め込み禁止・限定公開または設定エラー）。`;
+            }
+          }
+        });
+      }
+
+      watchedSet.add(video.id);
+      saveWatched(watchedSet);
+      li.classList.add("watched");
+    }
+
+    function formatDate(iso) {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+      return d.toLocaleDateString("ja-JP", {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit"
+      });
+    }
+
+    async function loadFeed() {
+      try {
+        const res = await fetch("./videos.json", { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+
+        updatedEl.textContent = `更新: ${data.updated_at || "不明"}`;
+        const videos = Array.isArray(data.videos) ? data.videos : [];
+        if (videos.length === 0) {
+          statusEl.textContent = "動画がまだありません。";
+          return;
+        }
+
+        listEl.textContent = "";
+        for (const video of videos) {
+          if (!VIDEO_ID_RE.test(video.id)) continue;
+          const li = document.createElement("li");
+          if (watchedSet.has(video.id)) li.classList.add("watched");
+
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "video-btn";
+          btn.addEventListener("click", () => playVideo(video, li));
+
+          const meta = document.createElement("div");
+          meta.className = "meta";
+          meta.textContent = `${formatDate(video.published)} ・ ${video.channel}`;
+
+          const title = document.createElement("div");
+          title.className = "title";
+          title.textContent = video.title;
+
+          btn.append(meta, title);
+          li.appendChild(btn);
+          listEl.appendChild(li);
+        }
+      } catch (err) {
+        updatedEl.textContent = "読込失敗";
+        statusEl.textContent = `一覧の取得に失敗しました: ${err.message}`;
+      }
+    }
+
+    loadFeed();
+  </script>
+</body>
+</html>
